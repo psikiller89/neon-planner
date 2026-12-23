@@ -34,7 +34,7 @@ function fmtDay(k) { return parse(k).toLocaleDateString([], { weekday: "long", m
 function go(view, o = {}) { Object.assign(ui, { view }, o); render(); }
 function render() {
   $$(".nav").forEach(b => b.classList.toggle("active", b.dataset.view === ui.view || (ui.view === "day" && b.dataset.view === "day")));
-  $("#campaignName").textContent = { day: ui.day === ymd(new Date()) ? "Today" : fmtDay(ui.day), week: "Next 7 days", month: "Calendar", meals: "Meal Planner", settings: "Settings" }[ui.view];
+  $("#campaignName").textContent = { day: ui.day === ymd(new Date()) ? "Today" : fmtDay(ui.day), week: "Next 7 days", month: "Calendar", meals: "Meal Planner", fitness: "Fitness", settings: "Settings" }[ui.view];
   const v = VIEWS[ui.view]; $("#view").innerHTML = v.html(); v.mount?.($("#view")); updateNext();
 }
 function updateNext() {
@@ -96,8 +96,8 @@ VIEWS.day = {
           <select id="qX" class="input">${REPEAT.map(([key, l]) => `<option value="${key}">${l}</option>`).join("")}</select>
           <button class="btn primary" id="qAdd">+ Add</button></div>
         ${list.map(t => taskRow(t, k)).join("") || `<div class="empty big">Nothing planned. Add your first task above.</div>`}
-      </div><div>${mealsTodayPanel(k)}<div class="panel" style="padding:14px"><h3 class="panel-title">Notes for the day</h3>
-        <textarea id="dNotes" class="input" rows="18" placeholder="Ideas, journal, shopping list…">${esc(db.notes[k] || "")}</textarea></div></div></div>`;
+      </div><div>${mealsTodayPanel(k)}${healthTodayPanel(k)}${workoutsTodayPanel(k)}<div class="panel" style="padding:14px"><h3 class="panel-title">Notes for the day</h3>
+        <textarea id="dNotes" class="input" rows="10" placeholder="Ideas, journal, shopping list…">${esc(db.notes[k] || "")}</textarea></div></div></div>`;
   },
   mount(r) {
     $("#dPrev", r).onclick = () => go("day", { day: addDays(ui.day, -1) }); $("#dNext", r).onclick = () => go("day", { day: addDays(ui.day, 1) });
@@ -110,14 +110,14 @@ VIEWS.day = {
       save(); render(); $("#qT").focus(); };
     $("#qAdd", r).onclick = add; $("#qT", r).onkeydown = e => { if (e.key === "Enter") add(); };
     $("#mtOpen", r).onclick = () => go("meals", { mealTab: "week", mealWeek: weekStart(ui.day) });
-    bindTasks(r, ui.day);
+    bindTasks(r, ui.day); bindFitnessToday(r, ui.day);
   }
 };
 VIEWS.week = {
   html() {
     const today = ymd(new Date());
     return Array.from({ length: 7 }, (_, i) => addDays(today, i)).map(k => { const l = tasksOn(k);
-      return `<div class="panel week-day"><h3 class="panel-title" data-day="${k}">${i0(k, today)} · ${esc(fmtDay(k))} <span class="hint">(${l.length})</span></h3>
+      return `<div class="panel week-day"><h3 class="panel-title" data-day="${k}">${i0(k, today)} · ${esc(fmtDay(k))} <span class="hint">(${l.length})</span></h3>${weekWorkoutsLine(k)}
         ${l.map(t => taskRow(t, k).replace('class="task', `data-day="${k}" class="task`)).join("") || `<div class="hint">Free day.</div>`}</div>`; }).join("");
   },
   mount(r) { $$("h3[data-day]", r).forEach(h => h.onclick = () => go("day", { day: h.dataset.day })); bindTasks(r, ui.day); }
@@ -145,6 +145,7 @@ VIEWS.settings = {
       <div class="row"><button class="btn" id="sTest">Send a test notification</button></div>
       <p class="hint">Closing the window keeps Neon Planner running in the system tray so reminders still pop up. Use Quit in the tray menu to stop it.</p>
       <label class="row" style="margin-top:12px;gap:10px"><input type="checkbox" id="sAuto" ${db.settings?.autostart ? "checked" : ""} style="width:18px;height:18px;accent-color:#ff2e97"> Start Neon Planner when I log in (hidden in the tray)</label>
+      ${healthSettingsHtml()}
       <h3 class="panel-title" style="margin-top:20px">Your data</h3>
       <div class="row"><button class="btn" id="sExp">Export</button><button class="btn" id="sImp">Import</button></div>
       <p class="hint">Saved automatically in ~/.config/Neon Planner/planner.json.</p></div>`;
@@ -152,15 +153,18 @@ VIEWS.settings = {
   mount(r) {
     $("#sTest", r).onclick = async () => toast((await window.planner.testNotify()) ? "Test notification sent" : "Notifications aren't supported on this desktop");
     $("#sAuto", r).onchange = async e => { await window.planner.setAutostart(e.target.checked); db.settings.autostart = e.target.checked; toast(e.target.checked ? "Will start at login" : "Won't start at login"); };
+    bindHealthSettings(r);
     $("#sExp", r).onclick = async () => { const p = await window.planner.exportData(db); if (p) toast("Exported to " + p); };
-    $("#sImp", r).onclick = async () => { if (!confirm("Replace your current planner with the imported file?")) return; const d = await window.planner.importData(); if (d) { db = d; db.meals ??= {}; db.recipes ??= []; db.shopping ??= {}; render(); toast("Imported"); } };
+    $("#sImp", r).onclick = async () => { if (!confirm("Replace your current planner with the imported file?")) return; const d = await window.planner.importData(); if (d) { db = d; db.meals ??= {}; db.recipes ??= []; db.shopping ??= {}; db.workouts ??= {}; db.routines ??= []; render(); toast("Imported"); } };
   }
 };
 function tick() { const n = new Date(); $("#clock").textContent = `${pad(n.getHours())}:${pad(n.getMinutes())}`; if (ymd(n) !== tick.last) { tick.last = ymd(n); if (ui.view !== "settings") render(); } else updateNext(); }
 async function init() {
   db = await window.planner.load();
-  db.tasks ??= []; db.notes ??= {}; db.settings ??= { autostart: false }; db.meals ??= {}; db.recipes ??= []; db.shopping ??= {};
+  db.tasks ??= []; db.notes ??= {}; db.settings ??= { autostart: false }; db.meals ??= {}; db.recipes ??= []; db.shopping ??= {}; db.workouts ??= {}; db.routines ??= [];
+  ui.health = await window.planner.health.status();
   window.planner.onExternalChange(d => { db.fired = d.fired; });
+  window.planner.health.onChange(async h => { db.health = h; ui.health = await window.planner.health.status(); if ($("#modal").classList.contains("hidden") && ["day", "fitness", "week"].includes(ui.view)) render(); });
   $$(".nav").forEach(b => b.onclick = () => go(b.dataset.view, b.dataset.view === "day" ? { day: ymd(new Date()) } : {}));
   document.addEventListener("keydown", e => { if (e.key === "Escape") $("#modal").classList.add("hidden"); });
   $("#modal").addEventListener("mousedown", e => { if (e.target.id === "modal") $("#modal").classList.add("hidden"); });
